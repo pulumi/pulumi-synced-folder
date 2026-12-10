@@ -9,7 +9,6 @@ env:
   # THIS GITHUB_TOKEN IS A REQUIREMENT TO BE ABLE TO WRITE TO GH RELEASES
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   PUBLISH_NPM: true
-  NPM_REGISTRY_URL: https://registry.npmjs.org
   NUGET_FEED_URL: https://api.nuget.org/v3/index.json
   PUBLISH_NUGET: true
   PYPI_REPOSITORY_URL: ""
@@ -19,7 +18,7 @@ env:
   ESC_ACTION_OIDC_ORGANIZATION: pulumi
   ESC_ACTION_OIDC_REQUESTED_TOKEN_TYPE: urn:pulumi:token-type:access_token:organization
   ESC_ACTION_ENVIRONMENT: imports/github-secrets
-  ESC_ACTION_EXPORT_ENVIRONMENT_VARIABLES: NODE_AUTH_TOKEN=NPM_TOKEN,NPM_TOKEN,NUGET_PUBLISH_KEY,PYPI_PASSWORD
+  ESC_ACTION_EXPORT_ENVIRONMENT_VARIABLES: NUGET_PUBLISH_KEY,PYPI_PASSWORD
 jobs:
   publish_binary:
     name: publish
@@ -99,8 +98,11 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: ${{matrix.nodeversion}}
-          registry-url: ${{env.NPM_REGISTRY_URL}}
+          # The nodejs leg publishes to npm via trusted publishing, which needs
+          # npm >= 11.5.1, bundled with Node 24. No registry-url: it makes setup-node
+          # write an .npmrc and export a placeholder NODE_AUTH_TOKEN, and npm defaults
+          # to registry.npmjs.org anyway.
+          node-version: ${{ matrix.language == 'nodejs' && '24.x' || matrix.nodeversion }}
       - name: Setup DotNet
         uses: actions/setup-dotnet@v4
         with:
@@ -133,11 +135,19 @@ jobs:
         with:
           packages_dir: ${{github.workspace}}/sdk/python/bin/dist
       - if: ${{ matrix.language == 'nodejs' && env.PUBLISH_NPM == 'true' }}
-        uses: JS-DevTools/npm-publish@v1
-        with:
-          access: "public"
-          token: ${{ env.NPM_TOKEN }}
-          package: ${{github.workspace}}/sdk/nodejs/bin/package.json
+        name: Publish package to npm
+        # Publishes via npm trusted publishing (OIDC, https://docs.npmjs.com/trusted-publishers):
+        # no token; needs `id-token: write` on this job.
+        # Skips the publish if this version is already on npm, so reruns don't fail.
+        working-directory: sdk/nodejs/bin
+        run: |
+          name="$(node -p 'require("./package.json").name')"
+          version="$(node -p 'require("./package.json").version')"
+          if [ "$(npm view "${name}@${version}" version 2>/dev/null)" = "${version}" ]; then
+            echo "${name}@${version} is already published to npm; skipping."
+            exit 0
+          fi
+          npm publish --access public
       - if: ${{ matrix.language == 'dotnet' && env.PUBLISH_NUGET == 'true' }}
         name: publish nuget package
         run: |
